@@ -6,7 +6,7 @@ import numpy as np
 from sklearn.metrics import f1_score, precision_score, recall_score
 
 from data import load_catalogs, load_pairs
-from matchers import EmbeddingMatcher, HybridMatcher, TfidfMatcher
+from matchers import CodeRuleMatcher, EmbeddingMatcher, HybridMatcher, TfidfMatcher
 
 MODEL_DIR = "models/minilm-abtbuy"
 CONFIG_PATH = "models/hybrid_config.json"
@@ -50,11 +50,15 @@ if __name__ == "__main__":
     matchers = [("TF-IDF", TfidfMatcher()), ("Embedding", EmbeddingMatcher())]
     if os.path.isdir("models/minilm-abtbuy"):
         matchers.append(("Fine-tuned", EmbeddingMatcher("models/minilm-abtbuy")))
-        weight = 0.5
+        config = {"weight": 0.5, "code_rule": False}
         if os.path.exists(CONFIG_PATH):   # written by tune_weight.py
             with open(CONFIG_PATH) as f:
-                weight = json.load(f)["weight"]
+                config = json.load(f)
+        weight = config["weight"]
         matchers.append((f"Hybrid (w={weight})", HybridMatcher(TfidfMatcher(), EmbeddingMatcher(MODEL_DIR), weight=weight)))
+        if config.get("code_rule"):
+            hybrid = HybridMatcher(TfidfMatcher(), EmbeddingMatcher(MODEL_DIR), weight=weight)
+            matchers.append((f"Hybrid + code rule", CodeRuleMatcher(hybrid)))
 
     for name, matcher in matchers:
         matcher.fit(all_names)

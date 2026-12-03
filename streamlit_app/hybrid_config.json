@@ -1,5 +1,10 @@
 {
   "model": "rabiaozers/minilm-abtbuy",
-  "weight": 0.6,
-  "threshold": 0.53
+  "weight": 0.4,
+  "threshold": 0.37,
+  "code_rule": true,
+  "search": {
+    "weight": 0.6,
+    "code_rule": false
+  }
 }

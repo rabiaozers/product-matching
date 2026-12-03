@@ -60,6 +60,29 @@ class HybridMatcher:
         b = self.second.score(left_names, right_names)
         return self.weight * a + (1 - self.weight) * b
 
+class CodeRuleMatcher:
+    """Any matcher + a deterministic veto: when the two titles carry model codes that cannot belong to
+    the same product (codes.conflict_any), the score is 0, whatever the model thinks.
+
+    Embeddings and TF-IDF both see `nnsd797s` and `nnsd767s` as nearly the same string; the rule
+    does not."""
+
+    def __init__(self, base):
+        self.base = base
+
+    def fit(self, names):
+        self.base.fit(names)
+        return self
+
+    def conflicts(self, left_names, right_names):
+        from codes import conflict_any
+        return np.array([conflict_any(l, r) for l, r in zip(left_names, right_names)], dtype=bool)
+
+    def score(self, left_names, right_names):
+        scores = np.asarray(self.base.score(left_names, right_names), dtype=float)
+        return np.where(self.conflicts(left_names, right_names), 0.0, scores)
+
+
 if __name__ == "__main__":
     from data import load_catalogs, load_pairs
 

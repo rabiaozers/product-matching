@@ -4,6 +4,7 @@ Same training loop as Project 3: forward -> loss -> zero_grad -> backward -> ste
 The loss pushes the cosine similarity of each pair towards its label:
 1 for the same product, 0 for different products (like CosineSimilarityLoss).
 """
+import os
 import random
 
 import pandas as pd
@@ -15,8 +16,11 @@ from sentence_transformers import SentenceTransformer
 from data import DATA, load_catalogs, load_pairs
 
 BASE_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-EASY_NEGATIVES_PER_PAIR = 0   # 0 = original training data (the model the API uses); 1 = the easy-negatives experiment
-OUT_DIR = "models/minilm-abtbuy" if EASY_NEGATIVES_PER_PAIR == 0 else "models/minilm-abtbuy-neg"
+# NEGATIVES="" (default): the original training pairs. "easy": + one random pair per training pair.
+# "hard": + the fine-tuned model's own nearest wrong products (hard_negatives.py must run first).
+NEGATIVES = os.getenv("NEGATIVES", "")
+EASY_NEGATIVES_PER_PAIR = 1 if NEGATIVES == "easy" else 0
+OUT_DIR = {"": "models/minilm-abtbuy", "easy": "models/minilm-abtbuy-neg", "hard": "models/minilm-abtbuy-hard"}[NEGATIVES]
 EPOCHS = 3
 BATCH_SIZE = 16
 LEARNING_RATE = 2e-5
@@ -75,6 +79,13 @@ if __name__ == "__main__":
         n_new = EASY_NEGATIVES_PER_PAIR * len(train)
         train = add_easy_negatives(train, table_a, table_b, forbidden, n_new)
         print(f"train pairs: {len(train)} (added {n_new} easy negatives)")
+    if NEGATIVES == "hard":
+        hard = pd.read_csv(DATA + "hard_negatives.csv")[["ltable_id", "rtable_id", "label"]]
+        left = table_a[["id", "name"]].rename(columns={"id": "ltable_id", "name": "left_name"})
+        right = table_b[["id", "name"]].rename(columns={"id": "rtable_id", "name": "right_name"})
+        hard = hard.merge(left, on="ltable_id").merge(right, on="rtable_id")
+        train = pd.concat([train, hard], ignore_index=True)
+        print(f"train pairs: {len(train)} (added {len(hard)} hard negatives)")
 
     model = SentenceTransformer(BASE_MODEL)
     optimizer = torch.optim.AdamW(model.parameters(), lr=LEARNING_RATE)

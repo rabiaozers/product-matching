@@ -36,12 +36,20 @@ def hybrid_vectors(tfidf_vectorize, embedding_vectorize, weight):
     return vectorize
 
 
-class CatalogSearch:
-    """Keeps every catalog product as a vector and finds the nearest ones to a query."""
+CANDIDATES = 50   # with the code rule, re-rank this many nearest products
 
-    def __init__(self, vectorize, names):
+
+class CatalogSearch:
+    """Keeps every catalog product as a vector and finds the nearest ones to a query.
+
+    code_rule=True: products whose model code conflicts with the query's (codes.conflict_any) move
+    behind all the others; their order otherwise stays as FAISS found it."""
+
+    def __init__(self, vectorize, names, code_rule=False):
         self.vectorize = vectorize
-        vectors = vectorize(names).astype("float32")
+        self.names = list(names)
+        self.code_rule = code_rule
+        vectors = vectorize(self.names).astype("float32")
         # Inner product (IP) of length-1 vectors = cosine similarity.
         self.index = faiss.IndexFlatIP(vectors.shape[1])
         self.index.add(vectors)
@@ -49,9 +57,13 @@ class CatalogSearch:
     def search(self, query, k=5):
         """Return the k most similar catalog products as (row number, similarity) pairs."""
         query_vector = self.vectorize([query]).astype("float32")
-        scores, rows = self.index.search(query_vector, k)
+        scores, rows = self.index.search(query_vector, max(k, CANDIDATES) if self.code_rule else k)
         # If k is larger than the catalog, FAISS fills the missing places with row -1: drop them.
-        return [(int(r), float(s)) for r, s in zip(rows[0], scores[0]) if r >= 0]
+        found = [(int(r), float(s)) for r, s in zip(rows[0], scores[0]) if r >= 0]
+        if self.code_rule:
+            from codes import conflict_any
+            found.sort(key=lambda hit: conflict_any(query, self.names[hit[0]]))   # stable: False first
+        return found[:k]
 
 
 def recall_at_k(catalog, matches, catalog_ids, ks=(1, 5, 10, 20)):
@@ -69,28 +81,34 @@ if __name__ == "__main__":
     from data import load_catalogs, load_pairs
     from matchers import EmbeddingMatcher, TfidfMatcher
 
+    import sys
+
     with open("models/hybrid_config.json") as f:
         config = json.load(f)
+    split = sys.argv[1] if len(sys.argv) > 1 else "test"     # choose settings on "valid", report "test"
 
     table_a, table_b = load_catalogs()
-    test = load_pairs("test", table_a, table_b)
-    matches = test[test["label"] == 1]
+    pairs = load_pairs(split, table_a, table_b)
+    matches = pairs[pairs["label"] == 1]
 
     tfidf = TfidfMatcher().fit(list(table_a["name"]) + list(table_b["name"]))
     model = EmbeddingMatcher(config["model_dir"]).model
+    w = config["search"]["weight"]          # search has its own weight, chosen on valid (see tune_weight.py)
+    hybrid = hybrid_vectors(tfidf_vectors(tfidf.vectorizer), embedding_vectors(model), w)
     methods = {
-        "embedding": embedding_vectors(model),
-        "tfidf": tfidf_vectors(tfidf.vectorizer),
-        f"hybrid (w={config['weight']})": hybrid_vectors(tfidf_vectors(tfidf.vectorizer),
-                                                         embedding_vectors(model), config["weight"]),
+        "embedding": (embedding_vectors(model), False),
+        "tfidf": (tfidf_vectors(tfidf.vectorizer), False),
+        f"hybrid (w={w})": (hybrid, False),
+        f"hybrid (w={w}) + code rule": (hybrid, True),
     }
 
     query = matches.iloc[0]
+    print(f"{split}: {len(matches)} true matches")
     print("query:     ", query["left_name"])
     print("true match:", query["right_name"])
 
-    for name, vectorize in methods.items():
-        catalog = CatalogSearch(vectorize, table_b["name"])
+    for name, (vectorize, code_rule) in methods.items():
+        catalog = CatalogSearch(vectorize, table_b["name"], code_rule=code_rule)
         print(f"\n=== {name} ===")
         for row, score in catalog.search(query["left_name"], k=3):
             mark = "  <- true match" if table_b["id"][row] == query["rtable_id"] else ""
